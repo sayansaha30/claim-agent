@@ -26,6 +26,9 @@ public class DamageAssessRequest {
             allowableValues = {"FRONT_COLLISION", "REAR_COLLISION", "SIDE_IMPACT", "HAIL", "FLOOD", "THEFT", "FIRE"})
     private String damageType;
 
-    @Schema(description = "URL to damage image (optional — for future watsonx.ai vision integration)", example = "https://storage.example.com/claims/img-001.jpg")
+    @NotBlank
+    @Schema(description = "Local file path (e.g. C:\\\\images\\\\car.jpg) or public HTTPS URL to the damage image. " +
+            "Local paths are automatically uploaded to Cloudinary and resolved to a permanent public URL.",
+            example = "C:\\\\images\\\\car-damage.jpg")
     private String imageUrl;
 }

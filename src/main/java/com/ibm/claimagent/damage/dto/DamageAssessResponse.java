@@ -39,4 +39,10 @@ public class DamageAssessResponse {
 
     @Schema(description = "Assessment confidence score from 0.0 (low confidence) to 1.0 (high confidence)", example = "0.92")
     private double confidence;
+
+    @Schema(description = "Permanent public Cloudinary URL of the uploaded damage image. " +
+            "Populated when a local file path was provided in imageUrl. " +
+            "Use this URL to view or reference the image in future — it is also stored in the claim's damagePhotos list (GET /claims/{claimId}).",
+            example = "https://res.cloudinary.com/nty0rzhc/image/upload/v1234567890/car-damage.jpg")
+    private String uploadedImageUrl;
 }
