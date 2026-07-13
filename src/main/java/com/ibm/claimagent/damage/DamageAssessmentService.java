@@ -1,30 +1,28 @@
 package com.ibm.claimagent.damage;
 
+import com.ibm.claimagent.claims.ClaimStore;
+import com.ibm.claimagent.damage.IcaVisionClient.IcaDamageResult;
 import com.ibm.claimagent.damage.dto.DamageAssessRequest;
 import com.ibm.claimagent.damage.dto.DamageAssessResponse;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.util.StringUtils;
 
 import java.util.List;
 import java.util.Map;
 
+@Slf4j
 @Service
+@RequiredArgsConstructor
 public class DamageAssessmentService {
 
-    // -------------------------------------------------------------------------
-    // TODO: Replace mock responses with watsonx.ai vision model call
-    //
-    //  Future integration pattern:
-    //    WatsonxAiClient client = new WatsonxAiClient(apiKey, projectId);
-    //    String prompt = buildDamagePrompt(request.getImageUrl(), request.getDamageType());
-    //    WatsonxResponse raw = client.generate(modelId, prompt);
-    //    return parseDamageResponse(raw.getResults().get(0).getText(), request.getClaimId());
-    //
-    //  Suggested model: ibm/granite-20b-code-instruct-r1 or a custom fine-tuned
-    //  vision model deployed in watsonx.ai.
-    //  imageUrl should be converted to base64 or passed as a URL depending on
-    //  the vision model's input format.
-    // -------------------------------------------------------------------------
+    private final ImageUploadService imageUploadService;
+    private final ClaimStore claimStore;
+    private final IcaVisionClient icaVisionClient;
+    private final IcaProperties icaProperties;
 
+    // Fallback mock templates — used when ICA is unavailable or no image provided
     private record MockTemplate(String severity, List<String> affectedParts, boolean repairFeasible,
                                 double estimatedRepairCost, String assessmentNotes, double confidence) {}
 
@@ -53,10 +51,52 @@ public class DamageAssessmentService {
     );
 
     public DamageAssessResponse assess(DamageAssessRequest request) {
+
+        // Step 1: Resolve imageUrl — upload to Cloudinary if it is a local file path.
+        // Returns a permanent HTTPS URL (or null if input is blank).
+        String publicImageUrl = imageUploadService.uploadIfLocal(request.getImageUrl());
+
+        // Step 2: Persist the Cloudinary URL against the claim so it is permanently
+        // retrievable via GET /claims/{claimId} → damagePhotos[].
+        if (StringUtils.hasText(publicImageUrl)) {
+            log.debug("Saving damage photo URL to claim {}: {}", request.getClaimId(), publicImageUrl);
+            claimStore.addDamagePhoto(request.getClaimId(), publicImageUrl);
+        }
+
+        // Step 3: Attempt real AI assessment via ICA vision model.
+        // If successful → return AI result with model name in modelUsed field.
+        // If ICA fails for any reason → silently fall back to mock (Step 4).
+        if (StringUtils.hasText(publicImageUrl)) {
+            IcaDamageResult aiResult = icaVisionClient.analyzeImage(
+                    publicImageUrl, request.getVehicleType(), request.getDamageType());
+
+            if (aiResult != null) {
+                log.debug("ICA assessment succeeded for claim {} using model {}",
+                        request.getClaimId(), icaProperties.getModel());
+                return DamageAssessResponse.builder()
+                        .claimId(request.getClaimId())
+                        .severity(aiResult.severity())
+                        .affectedParts(aiResult.affectedParts())
+                        .repairFeasible(aiResult.repairFeasible())
+                        .estimatedRepairCost(aiResult.estimatedRepairCost())
+                        .assessmentNotes(aiResult.assessmentNotes())
+                        .modelUsed(icaProperties.getModel() + " (ICA)")
+                        .confidence(aiResult.confidence())
+                        .uploadedImageUrl(publicImageUrl)
+                        .build();
+            }
+
+            // ICA returned null — fall back to mock with explicit label
+            log.warn("ICA assessment returned null for claim {} — using mock fallback", request.getClaimId());
+        }
+
+        // Step 4: Mock fallback — used when no image provided OR ICA failed.
+        // modelUsed clearly indicates which path ran so callers can tell.
+        String mockLabel = StringUtils.hasText(publicImageUrl) ? "mock-v1 (fallback)" : "mock-v1";
         MockTemplate template = MOCK_ASSESSMENTS.getOrDefault(
                 request.getDamageType().toUpperCase(),
                 new MockTemplate("MINOR", List.of("UNKNOWN"), true, 1000.0,
-                        "Assessment completed. Damage type not specifically recognized; defaulting to MINOR.", 0.60)
+                        "Assessment completed. Damage type not specifically recognised; defaulting to MINOR.", 0.60)
         );
 
         return DamageAssessResponse.builder()
@@ -66,8 +106,9 @@ public class DamageAssessmentService {
                 .repairFeasible(template.repairFeasible())
                 .estimatedRepairCost(template.estimatedRepairCost())
                 .assessmentNotes(template.assessmentNotes())
-                .modelUsed("mock-v1")
+                .modelUsed(mockLabel)
                 .confidence(template.confidence())
+                .uploadedImageUrl(publicImageUrl)
                 .build();
     }
 }
